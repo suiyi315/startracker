@@ -45,8 +45,8 @@ function fmtDate(ts) {
 
 let state = {
   screen: 'setup', // setup | main | settings
-  apiUrl: localStorage.getItem('st_url') || '',
-  savedUrl: localStorage.getItem('st_url') || '',
+  apiUrl: 'https://script.google.com/macros/s/AKfycbyINI_Fdch6G2S6OJ1lYqL7A_cygSLkoIH4mCRpaUmUDfUbKnrkGlpyznp0jUpJfCBz/exec',
+  savedUrl: 'https://script.google.com/macros/s/AKfycbyINI_Fdch6G2S6OJ1lYqL7A_cygSLkoIH4mCRpaUmUDfUbKnrkGlpyznp0jUpJfCBz/exec',
   data: { children:[], tasks:[], history:[] },
   loading: false,
   tab: 'home',
@@ -59,7 +59,7 @@ let state = {
   editTaskId: null,
 };
 
-if (state.savedUrl) state.screen = 'main';
+state.screen = 'main';
 
 function setState(patch) {
   state = { ...state, ...patch };
