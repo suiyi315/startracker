@@ -1,0 +1,445 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>⭐ Star Tracker</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#F3F4F6;min-height:100vh}
+.btn{padding:8px 16px;border-radius:10px;border:1px solid #E5E7EB;background:#fff;color:#374151;cursor:pointer;font-size:13px;font-weight:500;font-family:inherit}
+.btn:hover{background:#F9FAFB}
+.btn-primary{background:#7C3AED;color:#fff;border-color:#7C3AED}
+.btn-primary:hover{background:#6D28D9}
+.btn-red{background:#FEE2E2;color:#DC2626;border-color:#FECACA}
+input,textarea{font-family:inherit}
+.inp{width:100%;padding:10px 13px;border-radius:10px;border:1.5px solid #E5E7EB;font-size:14px;outline:none;transition:border-color .15s}
+.inp:focus{border-color:#8B5CF6}
+.card{background:#fff;border-radius:16px;border:1px solid #E5E7EB}
+.tab-bar{display:flex;background:#fff;border-bottom:1px solid #E5E7EB}
+.tab{flex:1;padding:12px 0;border:none;background:none;cursor:pointer;font-size:14px;font-weight:500;color:#6B7280;border-bottom:2.5px solid transparent;font-family:inherit}
+.tab.active{color:#7C3AED;border-bottom-color:#7C3AED}
+.overlay{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;padding:20px;z-index:50}
+.modal{background:#fff;border-radius:20px;padding:24px;width:100%;max-width:380px;box-shadow:0 20px 60px rgba(0,0,0,.2)}
+.badge{display:inline-block;padding:2px 8px;border-radius:20px;font-size:11px;font-weight:500}
+.toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);padding:10px 22px;border-radius:100px;font-size:13px;font-weight:600;color:#fff;white-space:nowrap;z-index:100;transition:opacity .3s;box-shadow:0 4px 20px rgba(0,0,0,.2)}
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>
+const THEMES = {
+  alfred: { primary:'#D97706', bg:'#FEF3C7', text:'#92400E' },
+  lara:   { primary:'#7C3AED', bg:'#EDE9FE', text:'#4C1D95' }
+};
+
+function starsToTime(n) {
+  const m = n * 15;
+  return m >= 60 ? Math.floor(m/60)+'h '+(m%60>0?m%60+'m':'') : m+'m';
+}
+function starsToDollars(n) { return '$'+(n/10).toFixed(1); }
+function fmtDate(ts) {
+  try { return new Date(ts).toLocaleDateString('en-US',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}); } catch { return ''; }
+}
+
+let state = {
+  screen: 'setup', // setup | main | settings
+  apiUrl: localStorage.getItem('st_url') || '',
+  savedUrl: localStorage.getItem('st_url') || '',
+  data: { children:[], tasks:[], history:[] },
+  loading: false,
+  tab: 'home',
+  modal: null, // null | 'adjust' | 'task'
+  toast: null,
+  adjustChild: null,
+  adjustDelta: 1,
+  adjustNote: '',
+  taskForm: { name:'', emoji:'📚', children:['alfred','lara'], stars:1 },
+  editTaskId: null,
+};
+
+if (state.savedUrl) state.screen = 'main';
+
+function setState(patch) {
+  state = { ...state, ...patch };
+  render();
+}
+
+function showToast(msg, type='ok') {
+  setState({ toast: {msg, type} });
+  setTimeout(() => setState({ toast: null }), 3000);
+}
+
+async function load() {
+  if (!state.savedUrl) return;
+  setState({ loading: true });
+  try {
+    const res = await fetch(`${state.savedUrl}?action=getData`);
+    const json = await res.json();
+    if (json.children) {
+      const history = [...(json.history||[])].sort((a,b)=>new Date(b.timestamp)-new Date(a.timestamp));
+      setState({ data: {...json, history}, loading: false });
+    } else {
+      showToast('Error loading data','err');
+      setState({ loading: false });
+    }
+  } catch {
+    showToast('Connection failed — check URL','err');
+    setState({ loading: false });
+  }
+}
+
+async function post(body) {
+  const res = await fetch(state.savedUrl, { method:'POST', body:JSON.stringify(body) });
+  return res.json();
+}
+
+function getChild(id) { return state.data.children.find(c=>c.id===id); }
+function childTasks(id) { return state.data.tasks.filter(t=>t.children&&t.children.toString().split(',').map(s=>s.trim()).includes(id)); }
+
+async function awardTask(task, child) {
+  try {
+    await post({ action:'adjustStars', childId:child.id, delta:Number(task.stars), taskName:task.name, note:`${task.emoji} ${task.name}` });
+    showToast(`${task.emoji} +${task.stars}⭐ → ${child.emoji} ${child.name}`);
+    load();
+  } catch { showToast('Error','err'); }
+}
+
+async function doAdjust() {
+  const { adjustChild, adjustDelta, adjustNote } = state;
+  if (!adjustChild) return;
+  try {
+    await post({ action:'adjustStars', childId:adjustChild.id, delta:Number(adjustDelta), taskName:'Manual', note:adjustNote||'Manual adjustment' });
+    showToast(`${adjustDelta>0?'+':''}${adjustDelta}⭐ for ${adjustChild.name}`);
+    setState({ modal:null, adjustNote:'', adjustDelta:1 });
+    load();
+  } catch { showToast('Error','err'); }
+}
+
+async function saveTask() {
+  const { taskForm, editTaskId } = state;
+  if (!taskForm.name.trim() || !taskForm.children.length) return;
+  try {
+    if (editTaskId==='new') await post({ action:'addTask', ...taskForm });
+    else await post({ action:'updateTask', id:editTaskId, ...taskForm });
+    showToast(editTaskId==='new'?'Task added!':'Task updated!');
+    setState({ modal:null });
+    load();
+  } catch { showToast('Error','err'); }
+}
+
+async function deleteTask(task) {
+  if (!confirm(`Delete "${task.name}"?`)) return;
+  try {
+    await post({ action:'deleteTask', id:task.id });
+    showToast('Deleted');
+    load();
+  } catch { showToast('Error','err'); }
+}
+
+function saveSetup() {
+  const url = state.apiUrl.trim();
+  if (!url) return;
+  localStorage.setItem('st_url', url);
+  setState({ savedUrl: url, screen: 'main' });
+  setTimeout(load, 100);
+}
+
+function toggleTaskChild(id) {
+  const ch = state.taskForm.children;
+  setState({ taskForm: { ...state.taskForm, children: ch.includes(id)?ch.filter(c=>c!==id):[...ch,id] } });
+}
+
+// ── RENDER ──
+function el(tag, attrs, ...children) {
+  const e = document.createElement(tag);
+  for (const [k,v] of Object.entries(attrs||{})) {
+    if (k==='style'&&typeof v==='object') Object.assign(e.style, v);
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k==='className') e.className = v;
+    else if (k==='htmlFor') e.htmlFor = v;
+    else e.setAttribute(k, v);
+  }
+  for (const c of children.flat()) {
+    if (c==null||c===false) continue;
+    e.appendChild(typeof c==='string'||typeof c==='number' ? document.createTextNode(c) : c);
+  }
+  return e;
+}
+
+function render() {
+  const app = document.getElementById('app');
+  app.innerHTML = '';
+  app.appendChild(buildUI());
+}
+
+function buildUI() {
+  const { screen, apiUrl, data, loading, tab, modal, toast, adjustChild, adjustDelta, adjustNote, taskForm, editTaskId } = state;
+
+  const toastEl = toast ? el('div',{className:'toast',style:{background:toast.type==='err'?'#DC2626':'#059669'}},toast.msg) : null;
+
+  // ── SETUP / SETTINGS ──
+  if (screen==='setup'||screen==='settings') {
+    return el('div',{style:{minHeight:'100vh',display:'flex',alignItems:'center',justifyContent:'center',padding:'24px'}},
+      toastEl,
+      el('div',{style:{background:'#fff',borderRadius:'24px',padding:'40px 32px',maxWidth:'460px',width:'100%',boxShadow:'0 8px 40px rgba(0,0,0,.1)'}},
+        el('div',{style:{textAlign:'center',marginBottom:'28px'}},
+          el('div',{style:{fontSize:'52px',marginBottom:'10px'}},'⭐'),
+          el('h1',{style:{fontSize:'24px',fontWeight:'700',color:'#111827',marginBottom:'6px'}},'Star Tracker'),
+          el('p',{style:{fontSize:'14px',color:'#6B7280'}},'Connect to your Google Sheets backend')
+        ),
+        el('label',{style:{fontSize:'13px',fontWeight:'600',color:'#374151',display:'block',marginBottom:'7px'}},'Apps Script Web App URL'),
+        el('input',{className:'inp',value:apiUrl,placeholder:'https://script.google.com/macros/s/…/exec',
+          onInput:e=>setState({apiUrl:e.target.value}),
+          onKeydown:e=>e.key==='Enter'&&saveSetup(),
+          style:{marginBottom:'12px'}}),
+        el('button',{className:'btn btn-primary',onClick:saveSetup,style:{width:'100%',padding:'13px',fontSize:'16px',borderRadius:'12px'}},'Connect ✨'),
+        screen==='settings'&&el('button',{className:'btn',onClick:()=>setState({screen:'main'}),style:{width:'100%',marginTop:'10px',padding:'12px',borderRadius:'12px'}},'← Back'),
+        el('div',{style:{marginTop:'24px',background:'#F9FAFB',borderRadius:'12px',padding:'16px',fontSize:'13px',color:'#6B7280',lineHeight:'1.7'}},
+          el('strong',{style:{display:'block',marginBottom:'4px',color:'#374151'}},'How to get the URL:'),
+          el('ol',{style:{paddingLeft:'18px'}},
+            el('li',{},'Open your Google Sheet → Extensions → Apps Script'),
+            el('li',{},'Deploy → New deployment → Web app'),
+            el('li',{},'Execute as: Me · Access: Anyone'),
+            el('li',{},'Copy the /exec URL and paste above')
+          )
+        )
+      )
+    );
+  }
+
+  // ── MODALS ──
+  let modalEl = null;
+
+  if (modal==='adjust'&&adjustChild) {
+    const th = THEMES[adjustChild.id]||THEMES.alfred;
+    modalEl = el('div',{className:'overlay'},
+      el('div',{className:'modal'},
+        el('h3',{style:{fontSize:'17px',fontWeight:'700',marginBottom:'20px',color:'#111827'}},
+          `Adjust — ${adjustChild.emoji} ${adjustChild.name}`),
+        el('input',{className:'inp',type:'number',value:adjustDelta,
+          onInput:e=>setState({adjustDelta:Number(e.target.value)}),
+          style:{textAlign:'center',fontSize:'26px',fontWeight:'700',marginBottom:'12px'}}),
+        el('div',{style:{display:'flex',gap:'6px',flexWrap:'wrap',marginBottom:'16px'}},
+          [1,2,3,5,-1,-2,-5].map(n=>el('button',{
+            className:'btn',onClick:()=>setState({adjustDelta:n}),
+            style:{background:n===adjustDelta?(n>0?'#7C3AED':'#DC2626'):'',
+                   color:n===adjustDelta?'#fff':'',
+                   borderColor:n===adjustDelta?(n>0?'#7C3AED':'#DC2626'):'',
+                   padding:'6px 13px'}},
+            (n>0?'+':'')+n))
+        ),
+        el('input',{className:'inp',value:adjustNote,placeholder:'Reason (optional)',
+          onInput:e=>setState({adjustNote:e.target.value}),style:{marginBottom:'18px'}}),
+        el('div',{style:{display:'flex',gap:'10px'}},
+          el('button',{className:'btn',onClick:()=>setState({modal:null}),style:{flex:'1',padding:'11px'}},'Cancel'),
+          el('button',{className:`btn btn-primary`,onClick:doAdjust,
+            style:{flex:'2',padding:'11px',background:adjustDelta<0?'#DC2626':'',borderColor:adjustDelta<0?'#DC2626':''}},
+            adjustDelta>=0?`+${adjustDelta} ⭐ Add`:`${adjustDelta} ⭐ Remove`)
+        )
+      )
+    );
+  }
+
+  if (modal==='task') {
+    modalEl = el('div',{className:'overlay'},
+      el('div',{className:'modal'},
+        el('h3',{style:{fontSize:'17px',fontWeight:'700',marginBottom:'20px',color:'#111827'}},
+          editTaskId==='new'?'New task':'Edit task'),
+        el('div',{style:{display:'grid',gridTemplateColumns:'72px 1fr',gap:'10px',marginBottom:'14px'}},
+          el('div',{},
+            el('label',{style:{fontSize:'12px',color:'#6B7280',display:'block',marginBottom:'5px'}},'Emoji'),
+            el('input',{className:'inp',value:taskForm.emoji,
+              onInput:e=>setState({taskForm:{...taskForm,emoji:e.target.value}}),
+              style:{textAlign:'center',fontSize:'22px',padding:'8px 4px'}})
+          ),
+          el('div',{},
+            el('label',{style:{fontSize:'12px',color:'#6B7280',display:'block',marginBottom:'5px'}},'Task name'),
+            el('input',{className:'inp',value:taskForm.name,placeholder:'e.g. Homework',
+              onInput:e=>setState({taskForm:{...taskForm,name:e.target.value}})})
+          )
+        ),
+        el('label',{style:{fontSize:'12px',color:'#6B7280',display:'block',marginBottom:'5px'}},'Stars per completion'),
+        el('input',{className:'inp',type:'number',min:'1',max:'20',value:taskForm.stars,
+          onInput:e=>setState({taskForm:{...taskForm,stars:Number(e.target.value)}}),
+          style:{textAlign:'center',marginBottom:'14px'}}),
+        el('label',{style:{fontSize:'12px',color:'#6B7280',display:'block',marginBottom:'8px'}},'Applies to'),
+        el('div',{style:{display:'flex',gap:'10px',marginBottom:'20px'}},
+          data.children.map(child=>{
+            const sel=taskForm.children.includes(child.id);
+            const th=THEMES[child.id]||THEMES.alfred;
+            return el('button',{className:'btn',onClick:()=>toggleTaskChild(child.id),
+              style:{flex:'1',padding:'10px',background:sel?th.bg:'',borderColor:sel?th.primary:'',
+                     color:sel?th.text:'#374151',fontWeight:sel?'600':'400'}},
+              child.emoji+' '+child.name);
+          })
+        ),
+        el('div',{style:{display:'flex',gap:'10px'}},
+          el('button',{className:'btn',onClick:()=>setState({modal:null}),style:{flex:'1',padding:'11px'}},'Cancel'),
+          el('button',{className:'btn btn-primary',onClick:saveTask,style:{flex:'2',padding:'11px'}},
+            editTaskId==='new'?'Add task':'Save changes')
+        )
+      )
+    );
+  }
+
+  // ── MAIN LAYOUT ──
+  const header = el('div',{style:{background:'#fff',borderBottom:'1px solid #E5E7EB',padding:'13px 16px',display:'flex',alignItems:'center',justifyContent:'space-between'}},
+    el('span',{style:{fontSize:'17px',fontWeight:'700',color:'#111827'}},'⭐ Star Tracker'),
+    el('div',{style:{display:'flex',gap:'8px'}},
+      el('button',{className:'btn',onClick:load,style:{padding:'6px 11px',fontSize:'16px'}},loading?'⏳':'↻'),
+      el('button',{className:'btn',onClick:()=>setState({screen:'settings'}),style:{padding:'6px 11px'}}, '⚙️')
+    )
+  );
+
+  const tabBar = el('div',{className:'tab-bar'},
+    [['home','🏠 Home'],['tasks','📋 Tasks'],['history','📜 History']].map(([id,label])=>
+      el('button',{className:`tab${tab===id?' active':''}`,onClick:()=>setState({tab:id})},label)
+    )
+  );
+
+  let content;
+
+  if (tab==='home') {
+    const kidCards = el('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'14px',marginBottom:'24px'}},
+      data.children.map(child=>{
+        const th=THEMES[child.id]||THEMES.alfred;
+        const stars=Number(child.stars)||0;
+        return el('div',{className:'card',style:{padding:'18px'}},
+          el('div',{style:{textAlign:'center',marginBottom:'12px'}},
+            el('div',{style:{fontSize:'36px'}},child.emoji),
+            el('div',{style:{fontSize:'16px',fontWeight:'700',color:th.primary,marginTop:'4px'}},child.name)
+          ),
+          el('div',{style:{textAlign:'center',marginBottom:'14px'}},
+            el('div',{style:{fontSize:'42px',fontWeight:'800',color:'#111827',lineHeight:'1'}},stars),
+            el('div',{style:{fontSize:'12px',color:'#9CA3AF',marginTop:'4px'}},'stars')
+          ),
+          el('div',{style:{display:'grid',gridTemplateColumns:'1fr 1fr',gap:'8px',marginBottom:'14px'}},
+            el('div',{style:{background:th.bg,borderRadius:'10px',padding:'8px 4px',textAlign:'center'}},
+              el('div',{style:{fontSize:'10px',color:th.text,fontWeight:'600',marginBottom:'2px'}},'📺 Screen'),
+              el('div',{style:{fontSize:'13px',fontWeight:'700',color:th.primary}},starsToTime(stars))
+            ),
+            el('div',{style:{background:th.bg,borderRadius:'10px',padding:'8px 4px',textAlign:'center'}},
+              el('div',{style:{fontSize:'10px',color:th.text,fontWeight:'600',marginBottom:'2px'}},'💵 Value'),
+              el('div',{style:{fontSize:'13px',fontWeight:'700',color:th.primary}},starsToDollars(stars))
+            )
+          ),
+          el('div',{style:{display:'flex',gap:'8px'}},
+            el('button',{className:'btn',
+              onClick:()=>setState({adjustChild:child,adjustDelta:1,adjustNote:'',modal:'adjust'}),
+              style:{flex:'1',background:th.primary,color:'#fff',borderColor:th.primary,padding:'9px 0',fontSize:'13px',fontWeight:'600',borderRadius:'10px'}},
+              '+ Add'),
+            el('button',{className:'btn',
+              onClick:()=>setState({adjustChild:child,adjustDelta:-1,adjustNote:'',modal:'adjust'}),
+              style:{flex:'1',padding:'9px 0',fontSize:'13px',fontWeight:'600',borderRadius:'10px'}},
+              '− Remove')
+          )
+        );
+      })
+    );
+
+    const taskSections = data.children.map(child=>{
+      const tasks=childTasks(child.id);
+      if(!tasks.length) return null;
+      const th=THEMES[child.id]||THEMES.alfred;
+      return el('div',{style:{marginBottom:'22px'}},
+        el('div',{style:{fontSize:'14px',fontWeight:'700',color:th.primary,marginBottom:'10px'}},
+          `${child.emoji} ${child.name}'s tasks`),
+        el('div',{style:{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(115px,1fr))',gap:'10px'}},
+          tasks.map(task=>
+            el('button',{className:'card',onClick:()=>awardTask(task,child),
+              style:{padding:'14px 8px',textAlign:'center',cursor:'pointer',width:'100%',border:`1.5px solid ${th.bg}`,borderRadius:'14px'}},
+              el('div',{style:{fontSize:'26px',marginBottom:'6px'}},task.emoji),
+              el('div',{style:{fontSize:'12px',fontWeight:'600',color:'#374151',marginBottom:'4px'}},task.name),
+              el('div',{style:{fontSize:'12px',color:th.primary,fontWeight:'700'}},`+${task.stars} ⭐`)
+            )
+          )
+        )
+      );
+    }).filter(Boolean);
+
+    const emptyState = !data.children.length
+      ? el('div',{style:{textAlign:'center',padding:'60px 20px',color:'#9CA3AF'}},
+          el('div',{style:{fontSize:'40px',marginBottom:'12px'}},'⭐'),
+          el('p',{style:{fontSize:'14px',marginBottom:'16px'}},'Connect to Google Sheets to load data'),
+          el('button',{className:'btn btn-primary',onClick:()=>setState({screen:'settings'}),style:{padding:'10px 24px'}},'Go to Settings')
+        )
+      : null;
+
+    content = el('div',{},emptyState||kidCards,...taskSections);
+  }
+
+  if (tab==='tasks') {
+    content = el('div',{},
+      el('div',{style:{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'16px'}},
+        el('span',{style:{fontSize:'17px',fontWeight:'700',color:'#111827'}},'Tasks'),
+        el('button',{className:'btn btn-primary',style:{borderRadius:'10px'},
+          onClick:()=>setState({taskForm:{name:'',emoji:'📚',children:['alfred','lara'],stars:1},editTaskId:'new',modal:'task'})},
+          '+ New task')
+      ),
+      el('div',{style:{display:'flex',flexDirection:'column',gap:'10px'}},
+        ...data.tasks.map(task=>{
+          const kids=task.children?task.children.toString().split(',').map(s=>s.trim()):[];
+          return el('div',{className:'card',style:{padding:'14px 16px',display:'flex',alignItems:'center',gap:'14px'}},
+            el('span',{style:{fontSize:'26px',flexShrink:'0'}},task.emoji),
+            el('div',{style:{flex:'1',minWidth:'0'}},
+              el('div',{style:{fontSize:'14px',fontWeight:'600',color:'#111827'}},task.name),
+              el('div',{style:{fontSize:'12px',color:'#6B7280',marginTop:'4px',display:'flex',gap:'6px',flexWrap:'wrap'}},
+                ...kids.map(id=>{
+                  const c=getChild(id);
+                  return c?el('span',{className:'badge',style:{background:THEMES[id]?.bg||'#EDE9FE',color:THEMES[id]?.text||'#4C1D95'}},
+                    `${c.emoji} ${c.name}`):null;
+                }).filter(Boolean),
+                el('span',{style:{color:'#D97706',fontWeight:'600'}},`+${task.stars} ⭐`)
+              )
+            ),
+            el('button',{className:'btn',style:{padding:'6px 11px',flexShrink:'0'},
+              onClick:()=>setState({taskForm:{name:task.name,emoji:task.emoji,children:task.children?task.children.toString().split(',').map(s=>s.trim()):[],stars:Number(task.stars)||1},editTaskId:task.id,modal:'task'})},
+              '✏️'),
+            el('button',{className:'btn btn-red',style:{padding:'6px 11px',flexShrink:'0'},
+              onClick:()=>deleteTask(task)},
+              '🗑️')
+          );
+        }),
+        !data.tasks.length&&el('p',{style:{textAlign:'center',color:'#9CA3AF',padding:'40px',fontSize:'14px'}},'No tasks yet — add one!')
+      )
+    );
+  }
+
+  if (tab==='history') {
+    content = el('div',{},
+      el('div',{style:{fontSize:'17px',fontWeight:'700',color:'#111827',marginBottom:'16px'}},'History'),
+      el('div',{style:{display:'flex',flexDirection:'column',gap:'8px'}},
+        ...data.history.slice(0,60).map((item,i)=>{
+          const child=getChild(item.childId);
+          const delta=Number(item.delta);
+          const th=child?(THEMES[child.id]||THEMES.alfred):{bg:'#F3F4F6',text:'#6B7280'};
+          return el('div',{className:'card',style:{padding:'12px 16px',display:'flex',alignItems:'center',gap:'12px'}},
+            el('div',{style:{width:'36px',height:'36px',borderRadius:'50%',background:th.bg,display:'flex',alignItems:'center',justifyContent:'center',fontSize:'18px',flexShrink:'0'}},child?.emoji||'?'),
+            el('div',{style:{flex:'1',minWidth:'0'}},
+              el('div',{style:{fontSize:'13px',fontWeight:'600',color:'#111827',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}},item.note||item.taskName||'—'),
+              el('div',{style:{fontSize:'11px',color:'#9CA3AF',marginTop:'2px'}},`${child?.name||'?'} · ${fmtDate(item.timestamp)}`)
+            ),
+            el('span',{style:{fontWeight:'700',fontSize:'14px',color:delta>0?'#059669':'#DC2626',flexShrink:'0'}},(delta>0?'+':'')+delta+' ⭐')
+          );
+        }),
+        !data.history.length&&el('p',{style:{textAlign:'center',color:'#9CA3AF',padding:'40px',fontSize:'14px'}},'No history yet')
+      )
+    );
+  }
+
+  return el('div',{style:{minHeight:'100vh'}},
+    toastEl,
+    modalEl,
+    header,
+    tabBar,
+    el('div',{style:{padding:'16px',maxWidth:'720px',margin:'0 auto'}},content)
+  );
+}
+
+render();
+if (state.savedUrl) load();
+</script>
+</body>
+</html>
